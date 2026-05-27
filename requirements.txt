@@ -1,0 +1,17 @@
+# Core dependencies
+torch>=2.0.0
+torchvision>=0.15.0
+numpy>=1.21.0
+matplotlib>=3.5.0
+scikit-learn>=1.0.0
+
+# Optimization
+bitsandbytes>=0.41.0  # For 8-bit optimizers
+
+# Monitoring and logging (optional)
+psutil>=5.9.0
+wandb>=0.15.0
+tensorboard>=2.13.0
+
+# Development
+tqdm>=4.65.0

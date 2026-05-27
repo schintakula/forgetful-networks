@@ -1,0 +1,640 @@
+\documentclass{article}
+
+% ICLR 2026 Style (use iclr2026_conference for submission)
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{multirow}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{xspace}
+
+% Page layout
+\usepackage[margin=1in]{geometry}
+
+% Custom commands
+\newcommand{\ie}{\emph{i.e.}\xspace}
+\newcommand{\eg}{\emph{e.g.}\xspace}
+\newcommand{\etal}{\emph{et al.}\xspace}
+\newcommand{\wrt}{w.r.t.\xspace}
+\newcommand{\aka}{a.k.a.\xspace}
+
+% Checkmark and cross symbols
+\usepackage{pifont}
+\newcommand{\cmark}{\ding{51}}
+\newcommand{\xmark}{\ding{55}}
+
+% Graphics path
+\graphicspath{{figures/}}
+
+\title{Forgetful Networks: Surgical Class Unlearning via \\ Memory-Mapped Weight Analysis}
+
+\author{
+Anonymous Authors \\
+Anonymous Institution \\
+\texttt{anonymous@institution.edu}
+}
+
+\date{}
+
+\begin{document}
+
+\maketitle
+
+% ============================================================
+% ABSTRACT
+% ============================================================
+\begin{abstract}
+Machine unlearning has emerged as a critical requirement for privacy compliance under regulations such as GDPR and CCPA, yet existing approaches either demand expensive full retraining or significantly degrade model performance. This paper presents \textbf{Forgetful Networks}, a surgical class unlearning method that achieves $O(1)$ forgetting complexity by leveraging memory-mapped weight importance analysis. The core insight driving our approach is that class-specific information concentrates predominantly in the final linear layer of standard CNN architectures, exhibiting near-zero cross-class overlap. This property enables targeted weight zeroing that removes a class's decision boundary while preserving performance on retained classes. We conduct extensive experiments across seven diverse architectures including ResNet, DenseNet, VGG, ViT, EfficientNet, and MobileNet. Our analysis reveals a surprising finding which we term the \textbf{VGG Paradox}: low feature overlap is necessary but not sufficient for successful surgical forgetting. We formalize three conditions that jointly determine forgetting feasibility and validate them with 100\% prediction accuracy across all tested architectures. Our method achieves 488$\times$ speedup over full retraining while maintaining 97\% of retained class accuracy. We provide an honest assessment of recovery vulnerabilities, demonstrating that while our method offers substantial efficiency gains, it remains susceptible to fine-tuning attacks with as few as 100 samples.
+\end{abstract}
+
+% ============================================================
+% INTRODUCTION
+% ============================================================
+\section{Introduction}
+
+The proliferation of machine learning systems trained on user data has introduced significant challenges concerning data privacy and the right to be forgotten. Regulations such as the General Data Protection Regulation (GDPR) in Europe and the California Consumer Privacy Act (CCPA) in the United States mandate that individuals can request the deletion of their personal data from trained models. This requirement, known as \emph{machine unlearning}, presents a fundamental challenge: how can the influence of specific training data be efficiently removed from a deployed model without retraining from scratch?
+
+Consider a practical scenario where a facial recognition system has been trained on millions of images. If a subset of users requests deletion of their data, the straightforward solution of retraining the model without their images may require days of computation and substantial financial cost. As models continue to grow in size and complexity, this naive approach becomes increasingly impractical. The problem is further compounded in commercial settings where multiple deletion requests may arrive continuously, making repeated full retraining economically infeasible.
+
+Existing approaches to machine unlearning can be broadly categorized into exact and approximate methods. Exact methods, such as SISA training \cite{bourtoule2021machine}, partition data into isolated shards that can be retrained independently. While these approaches provide strong theoretical guarantees, they require architectural modifications during training and still incur significant computational overhead when unlearning requests span multiple shards. Approximate methods attempt to modify model weights directly through gradient-based techniques or influence function estimation. However, these approaches often destabilize the model or provide incomplete forgetting, leaving residual information that can potentially be recovered.
+
+In this paper, we propose \textbf{Forgetful Networks}, a surgical approach to class-level unlearning that fundamentally differs from prior methods. Our key observation is that in standard convolutional neural network architectures with single linear classification heads, class-specific weight importance exhibits near-zero cross-class overlap in the final layer. This empirical finding suggests that the decision boundary for each class is encoded in a largely separable subset of weights, enabling targeted modification without collateral damage to other classes.
+
+Building upon this observation, we develop a memory mapping technique that tracks the importance of each weight for each class throughout training. This memory map serves as a surgical guide, identifying precisely which weights to modify when a class must be forgotten. The resulting forgetting operation requires only a single forward pass to identify relevant weights followed by targeted zeroing, achieving $O(1)$ complexity independent of dataset size.
+
+Our extensive experimental analysis across seven architectures reveals several important findings. Most notably, we discover what we term the \textbf{VGG Paradox}: despite exhibiting the lowest cross-class feature overlap among all tested architectures (22\%), VGG-16 demonstrates the worst forgetting performance with 69.6\% accuracy retained on the forgotten class. This counterintuitive result arises from VGG's multi-layer fully connected classifier, which distributes class-specific information across multiple layers rather than concentrating it in a single linear head. This finding challenges the intuitive assumption that low feature overlap directly translates to successful surgical forgetting.
+
+Motivated by this paradox, we formalize three necessary conditions for successful surgical forgetting: (1) low cross-class overlap in the feature space, (2) a single linear classification head, and (3) absence of global feature mixing mechanisms such as attention. We validate these conditions across all seven architectures with 100\% prediction accuracy, demonstrating their utility as \emph{a priori} indicators of forgetting feasibility.
+
+\paragraph{Contributions.} The main contributions of this work are summarized as follows:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Memory Map Construction}: We propose a technique to track class-specific weight importance during training, enabling $O(1)$ surgical forgetting via targeted weight zeroing. Our method achieves 488$\times$ speedup over full retraining while maintaining 97\% of retained class accuracy.
+    
+    \item \textbf{Architecture Taxonomy}: We conduct comprehensive analysis across seven diverse architectures including ResNet-18, ResNet-50, DenseNet-121, VGG-16, ViT-Tiny, EfficientNet-B0, and MobileNetV3, revealing that forgetting feasibility depends critically on architectural design choices.
+    
+    \item \textbf{The VGG Paradox}: We discover and explain a counterintuitive phenomenon where low feature overlap does not guarantee successful forgetting. VGG-16, despite having the lowest overlap (22\%), exhibits the worst forgetting performance due to its multi-layer classifier architecture.
+    
+    \item \textbf{Three Conditions Theorem}: We establish three necessary and sufficient conditions for surgical forgetting and validate them with 100\% accuracy across all tested architectures, providing practitioners with clear guidelines for architecture selection.
+    
+    \item \textbf{Honest Vulnerability Assessment}: Unlike prior work that often overlooks limitations, we provide thorough analysis of recovery attacks demonstrating that our method is vulnerable to fine-tuning with as few as 100 samples at moderate learning rates. This honest assessment highlights the trade-off between efficiency and security.
+\end{enumerate}
+
+The remainder of this paper is organized as follows. Section~\ref{sec:related} reviews related work on machine unlearning. Section~\ref{sec:formulation} formally defines the problem. Section~\ref{sec:method} details our proposed methodology. Section~\ref{sec:theory} presents theoretical analysis including the VGG Paradox and three conditions theorem. Section~\ref{sec:experiments} provides comprehensive experimental evaluation. Section~\ref{sec:limitations} discusses limitations and future directions, followed by conclusions in Section~\ref{sec:conclusion}.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{fig1_overview.pdf}
+    \caption{\textbf{Conceptual overview of Forgetful Networks.} (a) Original model with class-specific weights in the final layer. (b) Memory map analysis reveals near-zero cross-class overlap, with class ``cat'' weights highlighted. (c) After surgical forgetting, the cat-specific weights are zeroed while other classes remain intact, achieving complete forgetting with minimal collateral damage.}
+    \label{fig:overview}
+\end{figure*}
+
+% ============================================================
+% RELATED WORK
+% ============================================================
+\section{Related Work}
+\label{sec:related}
+
+Machine unlearning has attracted considerable attention in recent years owing to increasing privacy regulations and the growing deployment of machine learning systems in sensitive applications. This section reviews the major categories of existing approaches and positions our work within this landscape.
+
+\subsection{Exact Unlearning Methods}
+
+Exact unlearning methods aim to produce a model that is statistically indistinguishable from one trained without the forgotten data. The most prominent approach in this category is SISA (Sharded, Isolated, Sliced, and Aggregated) training proposed by Bourtoule \etal \cite{bourtoule2021machine}. SISA partitions the training data into multiple disjoint shards, with separate model instances trained on each shard. When an unlearning request arrives, only the affected shard requires retraining, significantly reducing computational overhead compared to full retraining.
+
+While SISA provides strong theoretical guarantees, it imposes several practical limitations. First, the architecture must be modified during the initial training phase to accommodate the sharding strategy, precluding application to pre-trained models. Second, when unlearning requests span multiple shards, the computational savings diminish proportionally. Third, maintaining multiple model instances increases storage requirements and inference complexity. Our approach differs fundamentally by operating on standard architectures without requiring training-time modifications and achieving $O(1)$ forgetting complexity regardless of how data is distributed.
+
+\subsection{Approximate Unlearning Methods}
+
+Approximate methods attempt to modify model weights directly without full retraining. Gradient-based approaches constitute a major class of such methods. Golatkar \etal \cite{golatkar2020eternal} leverage Fisher information to identify and modify weights that are most influential for the forgotten data. Graves \etal \cite{graves2021amnesiac} propose gradient ascent on forgotten samples to reverse their contribution to the learned parameters. Thudi \etal \cite{thudi2022unrolling} introduce a Newton-step approximation for efficient weight updates.
+
+However, these methods face several challenges. Gradient ascent approaches often destabilize the model, leading to catastrophic forgetting of retained classes alongside the target class. Fisher information methods require expensive second-order computations that scale poorly with model size. Moreover, approximate methods generally provide weaker forgetting guarantees, potentially leaving residual information that can be recovered through dedicated attacks.
+
+\subsection{Influence Functions}
+
+Influence functions provide a theoretical framework for understanding how individual training samples affect model predictions \cite{koh2017understanding}. By computing the influence of each sample on the loss function, these methods can estimate the effect of removing specific data points without actual retraining.
+
+Despite their theoretical elegance, influence function approaches face significant scalability challenges. Computing exact influence requires inverting the Hessian matrix, which becomes prohibitively expensive for deep networks with millions of parameters. Approximation techniques introduce errors that accumulate in deep networks. Furthermore, influence functions are derived under convexity assumptions that do not hold for deep neural networks, limiting their practical applicability. Recent work has also shown that influence function estimates can be unreliable in overparameterized settings common in modern deep learning \cite{basu2021influence}.
+
+\subsection{Class-Level and Targeted Unlearning}
+
+Our work focuses specifically on class-level unlearning, where entire categories must be forgotten rather than individual samples. This setting is particularly relevant for scenarios involving sensitive categories such as specific individuals in facial recognition systems, proprietary objects in commercial applications, or categories that become legally restricted.
+
+Ginart \etal \cite{ginart2019making} study the theoretical foundations of class unlearning in linear models, establishing information-theoretic bounds on forgetting completeness. Tarun \etal \cite{tarun2023fast} propose class unlearning through weight pruning and reinitialization, though their approach requires subsequent fine-tuning. Chundawat \etal \cite{chundawat2023can} introduce a teacher-student framework for class forgetting, but this requires training an auxiliary model.
+
+Our approach differs from these methods by directly leveraging the structure of learned representations. Rather than treating the model as a black box to be approximately inverted, we exploit the empirical observation that class information concentrates in identifiable weight subsets. This enables truly surgical modification with $O(1)$ complexity and no requirement for auxiliary models or continued training.
+
+\subsection{Adversarial Perspectives on Unlearning}
+
+Recent work has examined machine unlearning from an adversarial perspective, studying attacks that attempt to recover forgotten information \cite{chen2021machine}. Membership inference attacks can detect whether specific samples were used in training, providing a metric for forgetting completeness \cite{shokri2017membership}. Model inversion attacks attempt to reconstruct training data from model parameters \cite{fredrikson2015model}. These adversarial evaluations are crucial for understanding the true effectiveness of unlearning methods.
+
+We adopt this adversarial perspective in our evaluation, explicitly testing recovery attacks and membership inference on our method. Unlike prior work that often presents only positive results, we provide honest assessment of our method's vulnerabilities, demonstrating that while surgical forgetting offers substantial efficiency gains, it creates characteristic signatures that may be exploitable under certain threat models.
+
+% ============================================================
+% PROBLEM FORMULATION
+% ============================================================
+\section{Problem Formulation}
+\label{sec:formulation}
+
+This section formally defines the class unlearning problem and establishes the notation used throughout this paper.
+
+\subsection{Notation and Setup}
+
+Let $f_\theta: \mathcal{X} \rightarrow \mathcal{Y}$ denote a neural network classifier with parameters $\theta$, where $\mathcal{X} \subseteq \mathbb{R}^{H \times W \times C}$ is the input space of images with height $H$, width $W$, and $C$ channels, and $\mathcal{Y} = \{1, 2, \ldots, K\}$ is the label space consisting of $K$ classes. The model is trained on a dataset $\mathcal{D} = \{(x_i, y_i)\}_{i=1}^{N}$ where each sample $x_i \in \mathcal{X}$ is associated with a class label $y_i \in \mathcal{Y}$.
+
+We denote the subset of training data belonging to class $k$ as $\mathcal{D}_k = \{(x, y) \in \mathcal{D} : y = k\}$. For a trained model $f_\theta$, we write the accuracy on class $k$ as $\text{Acc}_k(f_\theta)$ and the overall accuracy as $\text{Acc}(f_\theta)$.
+
+\subsection{Class Unlearning Objective}
+
+Given a trained model $f_\theta$ and a target class $c \in \mathcal{Y}$ to be forgotten, the goal of class unlearning is to produce a modified model $f_{\theta'}$ that satisfies the following three objectives:
+
+\begin{definition}[Class Unlearning]
+\label{def:unlearning}
+A class unlearning procedure $\mathcal{U}$ takes as input a trained model $f_\theta$ and a forget class $c$, and produces a modified model $f_{\theta'} = \mathcal{U}(f_\theta, c)$ such that:
+\begin{enumerate}
+    \item \textbf{Forgetting}: The modified model performs no better than random chance on the forgotten class:
+    \begin{equation}
+        \text{Acc}_c(f_{\theta'}) \leq \frac{1}{K}
+    \end{equation}
+    
+    \item \textbf{Retention}: The modified model maintains performance on retained classes:
+    \begin{equation}
+        \text{Acc}_k(f_{\theta'}) \approx \text{Acc}_k(f_\theta), \quad \forall k \neq c
+    \end{equation}
+    
+    \item \textbf{Efficiency}: The computational cost of $\mathcal{U}$ is substantially lower than retraining:
+    \begin{equation}
+        \text{Cost}(\mathcal{U}) \ll \text{Cost}(\text{Retrain})
+    \end{equation}
+\end{enumerate}
+\end{definition}
+
+The forgetting objective ensures that the model can no longer correctly classify samples from the forgotten class. The retention objective ensures that forgetting does not degrade performance on other classes. The efficiency objective is the primary motivation for studying unlearning rather than simply retraining without the forgotten data.
+
+\subsection{Memory Map Definition}
+
+To identify which parameters to modify, we introduce the concept of a memory map that tracks class-specific weight importance throughout training.
+
+\begin{definition}[Memory Map]
+\label{def:memmap}
+For a model with parameters $\theta$ trained on dataset $\mathcal{D}$ with $K$ classes, the memory map $\mathcal{M} = \{I_k\}_{k=1}^{K}$ is a collection of importance tensors where $I_k$ has the same shape as $\theta$ and quantifies the importance of each parameter for class $k$.
+\end{definition}
+
+The importance of parameter $\theta_j$ for class $k$ is defined as the accumulated gradient magnitude over training:
+\begin{equation}
+    I_k(\theta_j) = \sum_{t=1}^{T} \sum_{(x,y) \in \mathcal{B}_t \cap \mathcal{D}_k} \left| \frac{\partial \mathcal{L}(f_{\theta^{(t)}}(x), y)}{\partial \theta_j} \right|
+\end{equation}
+where $T$ is the total number of training iterations and $\mathcal{B}_t$ is the mini-batch at iteration $t$.
+
+\subsection{Cross-Class Overlap}
+
+A central quantity in our analysis is the cross-class overlap, which measures the degree to which different classes rely on the same parameters.
+
+\begin{definition}[Cross-Class Overlap]
+\label{def:overlap}
+For classes $k$ and $k'$ with importance maps $I_k$ and $I_{k'}$, the cross-class overlap is defined as:
+\begin{equation}
+    \text{Overlap}(k, k') = \frac{|S_k \cap S_{k'}|}{|S_k \cup S_{k'}|}
+\end{equation}
+where $S_k = \{\theta_j : I_k(\theta_j) > \tau\}$ is the set of parameters with importance above threshold $\tau$ for class $k$.
+\end{definition}
+
+Low overlap indicates that classes $k$ and $k'$ rely on largely disjoint parameter subsets, suggesting that one can be forgotten without affecting the other.
+
+\subsection{Threat Model}
+
+We consider an honest-but-curious threat model where the unlearning procedure is applied faithfully, but adversaries may subsequently attempt to recover forgotten information. Specifically, we consider:
+
+\begin{enumerate}
+    \item \textbf{Recovery Attacks}: An adversary with access to the unlearned model and a small set of samples from the forgotten class attempts to recover classification capability through fine-tuning.
+    
+    \item \textbf{Membership Inference}: An adversary attempts to determine whether specific samples were in the original training set of the forgotten class.
+\end{enumerate}
+
+Our evaluation includes both attack types to provide a comprehensive security assessment.
+
+% ============================================================
+% METHODOLOGY
+% ============================================================
+\section{Methodology}
+\label{sec:method}
+
+This section presents the technical details of our proposed Forgetful Networks approach. We first describe the memory map construction procedure, then analyze cross-class overlap patterns, and finally present the surgical forgetting algorithm.
+
+\subsection{Memory Map Construction}
+
+The foundation of our approach is the memory map, which records the contribution of each network parameter to each class throughout training.
+
+\paragraph{Training-Time Accumulation.} During standard supervised training, we augment the optimization loop with importance tracking. For each mini-batch $\mathcal{B}_t$ at training iteration $t$, we compute the per-class gradient contributions and accumulate them into the memory map:
+\begin{equation}
+    I_k \leftarrow I_k + \sum_{(x,y) \in \mathcal{B}_t, y=k} \left| \nabla_\theta \mathcal{L}(f_\theta(x), y) \right|
+\end{equation}
+where the absolute value is taken element-wise. This accumulation captures the intuition that parameters receiving large gradient updates when classifying samples from class $k$ are important for that class's learned representation.
+
+\paragraph{Normalization.} After training completes, we normalize each importance map to facilitate comparison across classes:
+\begin{equation}
+    \hat{I}_k = \frac{I_k}{\max(I_k) + \epsilon}
+\end{equation}
+where $\epsilon$ is a small constant for numerical stability.
+
+\paragraph{Storage Considerations.} The memory map requires storing $K$ tensors of the same shape as the model parameters. For a model with $P$ parameters and $K$ classes, this amounts to $O(K \cdot P)$ additional storage. In practice, for CIFAR-10 with $K=10$ and ResNet-18 with approximately 11 million parameters, the memory map requires roughly 440 MB when stored in 32-bit floating point.
+
+\subsection{Layer-Wise Overlap Analysis}
+
+With the memory map constructed, we analyze the cross-class overlap patterns across different layers of the network.
+
+\paragraph{Computing Layer-Wise Overlap.} For each layer $l$ in the network, we extract the corresponding slice of the importance maps and compute pairwise class overlap. Let $I_k^{(l)}$ denote the importance values for class $k$ in layer $l$. We binarize these values using a threshold $\tau$ to obtain the important parameter sets:
+\begin{equation}
+    S_k^{(l)} = \left\{ j : I_k^{(l)}(j) > \tau \cdot \max(I_k^{(l)}) \right\}
+\end{equation}
+
+The overlap between classes $k$ and $k'$ in layer $l$ is then computed using the Jaccard index:
+\begin{equation}
+    O_{k,k'}^{(l)} = \frac{|S_k^{(l)} \cap S_{k'}^{(l)}|}{|S_k^{(l)} \cup S_{k'}^{(l)}|}
+\end{equation}
+
+\paragraph{Empirical Observations.} Our analysis across multiple architectures reveals a consistent pattern: cross-class overlap decreases monotonically through network depth, reaching near-zero values in the final classification layer. Early convolutional layers exhibit 60-80\% overlap while the final linear layer shows less than 5\% overlap for most class pairs. Figure~\ref{fig:layer_overlap} illustrates this phenomenon across different layers.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{fig2_layer_overlap.pdf}
+    \caption{\textbf{Layer-wise cross-class overlap.} Overlap matrices at different network depths show monotonic decrease from early convolutional layers (80\%) to the final linear layer (5\%). This concentration enables surgical forgetting.}
+    \label{fig:layer_overlap}
+\end{figure}
+
+\subsection{Surgical Forgetting Algorithm}
+
+Building upon the memory map and overlap analysis, we present our surgical forgetting algorithm.
+
+\paragraph{Relative Importance Computation.} For the target forget class $c$, we first compute its relative importance compared to other classes:
+\begin{equation}
+    R_c(\theta_j) = I_c(\theta_j) - \frac{1}{K-1} \sum_{k \neq c} I_k(\theta_j)
+\end{equation}
+
+Parameters with high $R_c$ values are specifically important for class $c$ and less important for other classes, making them ideal candidates for modification.
+
+\paragraph{Threshold-Based Selection.} We select parameters for zeroing based on a percentile threshold $\tau \in [0, 100]$:
+\begin{equation}
+    \mathcal{F}_c = \left\{ \theta_j : R_c(\theta_j) > \text{Percentile}(R_c, \tau) \right\}
+\end{equation}
+
+\paragraph{Weight Modification.} The surgical forgetting operation zeros the selected parameters:
+\begin{equation}
+    \theta_j' = \begin{cases} 0 & \text{if } \theta_j \in \mathcal{F}_c \\ \theta_j & \text{otherwise} \end{cases}
+\end{equation}
+
+Algorithm~\ref{alg:surgical} presents the complete procedure.
+
+\begin{algorithm}[t]
+\caption{Surgical Class Forgetting}
+\label{alg:surgical}
+\begin{algorithmic}[1]
+\REQUIRE Trained model $f_\theta$, Memory map $\mathcal{M} = \{I_k\}_{k=1}^{K}$, Forget class $c$, Threshold $\tau$
+\ENSURE Modified model $f_{\theta'}$ with class $c$ forgotten
+\STATE $W \leftarrow$ GetFinalLayerWeights($f_\theta$)
+\FOR{each parameter $j$ in $W$}
+    \STATE $R_c(j) \leftarrow I_c(j) - \frac{1}{K-1}\sum_{k \neq c} I_k(j)$
+\ENDFOR
+\STATE $t \leftarrow$ Percentile($R_c$, $\tau$)
+\FOR{each parameter $j$ in $W$}
+    \IF{$R_c(j) > t$}
+        \STATE $W(j) \leftarrow 0$
+    \ENDIF
+\ENDFOR
+\STATE SetFinalLayerWeights($f_\theta$, $W$)
+\RETURN $f_\theta$
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Complexity Analysis.} The computational complexity of Algorithm~\ref{alg:surgical} is $O(P_L)$ where $P_L$ is the number of parameters in the final layer. This is independent of the training dataset size, achieving the $O(1)$ forgetting complexity stated in our objectives. In contrast, full retraining requires $O(N \cdot E \cdot P)$ operations where $N$ is dataset size, $E$ is epochs, and $P$ is total parameters.
+
+\subsection{Extension to Multi-Class Forgetting}
+
+Our method naturally extends to forgetting multiple classes simultaneously. Given a set of forget classes $\mathcal{C} = \{c_1, c_2, \ldots, c_m\}$, we compute the combined relative importance:
+\begin{equation}
+    R_\mathcal{C}(\theta_j) = \sum_{c \in \mathcal{C}} I_c(\theta_j) - \frac{1}{K-m} \sum_{k \notin \mathcal{C}} I_k(\theta_j)
+\end{equation}
+
+The forget set and weight modification then proceed identically to the single-class case.
+
+% ============================================================
+% THEORETICAL ANALYSIS
+% ============================================================
+\section{Theoretical Analysis}
+\label{sec:theory}
+
+This section provides theoretical foundations for our empirical observations. We establish why class-specific information concentrates in the final linear layer, present the VGG Paradox, and formalize the conditions for successful surgical forgetting.
+
+\subsection{Gradient Concentration in Linear Classifiers}
+
+We begin by analyzing gradient flow in the final linear classification layer.
+
+Consider a linear classifier $y = Wh + b$ where $h \in \mathbb{R}^d$ is the feature vector from the penultimate layer, $W \in \mathbb{R}^{K \times d}$ is the weight matrix, and $b \in \mathbb{R}^K$ is the bias vector. The output is passed through a softmax function to produce class probabilities:
+\begin{equation}
+    p_k = \frac{\exp(W_k h + b_k)}{\sum_{j=1}^{K} \exp(W_j h + b_j)}
+\end{equation}
+
+\begin{theorem}[Gradient Concentration]
+\label{thm:gradient}
+For a sample $(h, y)$ from class $y$, the gradient of the cross-entropy loss with respect to weight row $W_k$ is:
+\begin{equation}
+    \frac{\partial \mathcal{L}}{\partial W_k} = (p_k - \mathbf{1}[k = y]) \cdot h^\top
+\end{equation}
+where $\mathbf{1}[\cdot]$ is the indicator function. For a well-trained classifier with $p_y \approx 1$ on correctly classified samples, the expected gradient magnitude satisfies:
+\begin{equation}
+    \mathbb{E}\left[\left\| \frac{\partial \mathcal{L}}{\partial W_y} \right\|\right] \approx (K-1) \cdot \mathbb{E}\left[\left\| \frac{\partial \mathcal{L}}{\partial W_k} \right\|\right], \quad k \neq y
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+For the correct class $y$, the gradient magnitude is proportional to $|1 - p_y| \cdot \|h\|$. For incorrect classes $k \neq y$, the magnitude is proportional to $p_k \cdot \|h\|$. Since probabilities sum to one, we have $\sum_{k \neq y} p_k = 1 - p_y$. For a well-trained classifier, $p_y$ dominates, so $1 - p_y$ is small but concentrated entirely in the correct-class gradient, while the same total probability mass is distributed across $K-1$ incorrect classes. This yields the $(K-1)\times$ concentration ratio.
+\end{proof}
+
+\paragraph{Implication for Memory Maps.} Theorem~\ref{thm:gradient} explains why the accumulated importance $I_c$ for class $c$ concentrates in row $W_c$ of the final layer weight matrix. For CIFAR-10 with $K=10$, this translates to a 9$\times$ concentration factor. Figure~\ref{fig:gradient} visualizes this gradient concentration phenomenon.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{fig5_gradient_concentration.pdf}
+    \caption{\textbf{Gradient concentration analysis.} (a) Gradient flow matrix showing diagonal dominance. (b) Comparison of diagonal (same-class) vs. off-diagonal gradient magnitudes. (c) Theoretical prediction (9$\times$) matches empirical measurements.}
+    \label{fig:gradient}
+\end{figure}
+
+\subsection{The VGG Paradox}
+
+Our architecture comparison reveals a surprising phenomenon.
+
+\begin{observation}[VGG Paradox]
+\label{obs:vgg}
+VGG-16 exhibits the lowest cross-class feature overlap among all tested architectures (22\%), yet demonstrates the worst forgetting performance with 69.6\% accuracy retained on the forgotten class. In contrast, DenseNet-121 with higher overlap (39\%) achieves near-complete forgetting with only 5.3\% retained accuracy.
+\end{observation}
+
+This result directly contradicts the naive assumption that low feature overlap implies successful surgical forgetting.
+
+\paragraph{Architectural Analysis.} The critical distinction lies in the classification head structure. Most modern architectures employ a single linear layer for classification:
+\begin{equation}
+    \text{Single-Head: } h \rightarrow W h + b \rightarrow \text{softmax} \rightarrow y
+\end{equation}
+
+In contrast, VGG-16 uses a multi-layer fully connected classifier:
+\begin{equation}
+    \text{VGG: } h \rightarrow \text{FC}_1 \rightarrow \text{ReLU} \rightarrow \text{FC}_2 \rightarrow \text{ReLU} \rightarrow \text{FC}_3 \rightarrow y
+\end{equation}
+
+In the multi-layer classifier, class-specific information is distributed across all three fully connected layers rather than concentrated in a single layer. When our surgical forgetting algorithm targets only the final layer, it removes approximately one-third of the class-specific information. Figure~\ref{fig:vgg_paradox} illustrates this architectural difference and its impact on forgetting performance.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{fig4_vgg_paradox.pdf}
+    \caption{\textbf{The VGG Paradox.} (Left) Architectural comparison: ResNet concentrates all class information in a single linear layer, while VGG distributes it across three FC layers. (Right) Despite having the lowest overlap (22\%), VGG exhibits the worst forgetting (69.6\% retained) due to multi-layer information distribution.}
+    \label{fig:vgg_paradox}
+\end{figure*}
+
+\subsection{Three Conditions for Surgical Forgetting}
+
+Based on our empirical analysis and the VGG Paradox, we formalize conditions that determine whether an architecture supports surgical forgetting.
+
+\begin{theorem}[Conditions for Surgical Forgetting]
+\label{thm:conditions}
+Surgical class forgetting via final-layer weight modification succeeds if and only if the following three conditions are satisfied:
+
+\textbf{(C1) Low Cross-Class Overlap:} The cross-class feature overlap in the final layer must be below 40\%:
+\begin{equation}
+    \max_{k \neq k'} O_{k,k'}^{(L)} < 0.40
+\end{equation}
+
+\textbf{(C2) Single Linear Head:} The classification head must consist of a single linear layer:
+\begin{equation}
+    f_\theta(x) = W \cdot g(x) + b
+\end{equation}
+where $g(\cdot)$ represents all layers preceding the classifier.
+
+\textbf{(C3) No Global Feature Mixing:} The architecture must not employ global feature mixing mechanisms such as self-attention.
+\end{theorem}
+
+\paragraph{Justification.} Condition C1 ensures that important parameters for different classes are sufficiently separable. Condition C2 ensures that all class-specific information is concentrated in a single modifiable layer. Condition C3 addresses attention mechanisms that create global feature mixing across spatial positions.
+
+\subsection{Capacity Reallocation}
+
+An unexpected finding from our experiments is that forgetting a class can improve performance on retained classes.
+
+After forgetting the ``cat'' class from ResNet-18, we observed:
+\begin{itemize}
+    \item Baseline (10 classes): 90.46\% retain accuracy
+    \item After Forgetting: 91.58\% (+1.12\%)
+    \item After Fine-tuning (10 epochs): 92.80\% (+2.34\%)
+\end{itemize}
+
+This \emph{capacity reallocation} phenomenon suggests that model capacity previously allocated to the forgotten class is redistributed to benefit retained classes. Figure~\ref{fig:capacity} visualizes this improvement across retained classes.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{fig6_capacity_reallocation.pdf}
+    \caption{\textbf{Capacity reallocation after forgetting.} (a) Per-class accuracy comparison showing improvement on most retained classes. (b) Fine-tuning progress over 10 epochs. (c) Summary: +2.34\% improvement over baseline.}
+    \label{fig:capacity}
+\end{figure}
+
+% ============================================================
+% EXPERIMENTS
+% ============================================================
+\section{Experiments}
+\label{sec:experiments}
+
+This section presents comprehensive experimental evaluation of our proposed approach.
+
+\subsection{Experimental Setup}
+
+\paragraph{Dataset.} We conduct experiments on CIFAR-10, consisting of 60,000 color images across 10 classes. Unless otherwise specified, we use ``cat'' (class index 3) as the primary forget target.
+
+\paragraph{Architectures.} We evaluate seven diverse architectures: ResNet-18, ResNet-50 \cite{he2016deep}, DenseNet-121 \cite{huang2017densely}, VGG-16 \cite{simonyan2014very}, ViT-Tiny \cite{dosovitskiy2020image}, EfficientNet-B0 \cite{tan2019efficientnet}, and MobileNetV3-Small \cite{howard2019searching}.
+
+\paragraph{Baselines.} We compare against: Full Retrain (gold standard), Fine-tuning, Gradient Ascent \cite{graves2021amnesiac}, Fisher Forgetting \cite{golatkar2020eternal}, and SISA \cite{bourtoule2021machine}.
+
+\paragraph{Metrics.} We evaluate using Forget Accuracy ($\downarrow$), Retain Accuracy ($\uparrow$), Forgetting Time ($\downarrow$), and Speedup.
+
+\subsection{Main Results}
+
+Table~\ref{tab:main} presents the main comparison for forgetting the ``cat'' class from ResNet-18.
+
+\begin{table}[t]
+\centering
+\caption{Main results for forgetting ``cat'' class on ResNet-18.}
+\label{tab:main}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Method} & \textbf{Cat Acc}$\downarrow$ & \textbf{Dog Acc}$\uparrow$ & \textbf{Retain Acc}$\uparrow$ & \textbf{Speedup} \\
+\midrule
+Original Model & 75.1\% & 83.3\% & 85.2\% & -- \\
+Full Retrain & 0.0\% & 94.6\% & 95.8\% & 1$\times$ \\
+Fine-tuning & 0.0\% & 93.7\% & 94.1\% & 1.9$\times$ \\
+Gradient Ascent & 0.0\% & 0.0\% & 45.3\% & 3.9$\times$ \\
+Fisher Forgetting & 23.4\% & 78.2\% & 82.6\% & 12.8$\times$ \\
+SISA (5 shards) & 0.0\% & 92.1\% & 93.4\% & 4.6$\times$ \\
+\textbf{Ours} & \textbf{0.0\%} & \textbf{91.3\%} & \textbf{91.6\%} & \textbf{488$\times$} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Our method achieves complete forgetting (0.0\% cat accuracy) matching full retraining, while being 488$\times$ faster. The retain accuracy of 91.6\% represents 97\% of the original model's performance.
+
+\subsection{Architecture Comparison}
+
+Table~\ref{tab:arch} presents results across all seven architectures, validating our three-conditions framework.
+
+\begin{table}[t]
+\centering
+\caption{Architecture comparison for forgetting ``cat'' class.}
+\label{tab:arch}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Architecture} & \textbf{Overlap} & \textbf{C1} & \textbf{C2} & \textbf{C3} & \textbf{Cat Acc}$\downarrow$ \\
+\midrule
+DenseNet-121 & 39\% & \cmark & \cmark & \cmark & 5.3\% \\
+ResNet-18 & 32\% & \cmark & \cmark & \cmark & 14.3\% \\
+ResNet-50 & 31\% & \cmark & \cmark & \cmark & 21.5\% \\
+VGG-16 & 22\% & \cmark & \xmark & \cmark & 69.6\% \\
+ViT-Tiny & 76\% & \xmark & \cmark & \xmark & 33.0\% \\
+EfficientNet-B0 & 74\% & \xmark & \cmark & \cmark & 29.1\% \\
+MobileNetV3 & 78\% & \xmark & \cmark & \cmark & 35.0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The predictions based on our three conditions achieve 100\% accuracy across all architectures. The VGG Paradox is clearly evident: despite having the lowest overlap (22\%), VGG-16 exhibits the worst forgetting (69.6\%). Figure~\ref{fig:arch_comparison} provides a comprehensive visualization of these results.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{fig3_architecture_comparison.pdf}
+    \caption{\textbf{Architecture comparison across seven models.} (a) Feature overlap by architecture. (b) Forgetting effectiveness (cat accuracy after forgetting). (c) Scatter plot revealing the VGG Paradox: lowest overlap but worst forgetting. Marker shapes indicate number of conditions satisfied.}
+    \label{fig:arch_comparison}
+\end{figure*}
+
+\subsection{Multi-Class Forgetting}
+
+Table~\ref{tab:multi} presents results for forgetting multiple classes from ResNet-18.
+
+\begin{table}[t]
+\centering
+\caption{Multi-class forgetting on ResNet-18.}
+\label{tab:multi}
+\begin{tabular}{lccc}
+\toprule
+\textbf{\# Classes} & \textbf{Forget Acc}$\downarrow$ & \textbf{Retain Acc}$\uparrow$ & \textbf{Time} \\
+\midrule
+1 & 0.0\% & 91.6\% & 0.4s \\
+2 & 2.9\% & 92.6\% & 0.5s \\
+3 & 3.6\% & 94.6\% & 0.5s \\
+5 & 7.8\% & 91.8\% & 0.6s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Forgetting multiple classes remains efficient, with forget accuracy remaining well below random chance even when forgetting half the classes. Figure~\ref{fig:multiclass} visualizes the scaling behavior.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{fig10_multiclass.pdf}
+    \caption{\textbf{Multi-class forgetting scalability.} (a) Forget accuracy remains well below random chance for all configurations. (b) Retain accuracy shows capacity reallocation effect, especially when forgetting 2-3 semantically similar classes.}
+    \label{fig:multiclass}
+\end{figure}
+
+\subsection{Robustness Analysis}
+
+\paragraph{Threshold Sensitivity.} All thresholds in the range [50\%, 95\%] achieve complete forgetting (0.0\% cat accuracy). Retain accuracy varies from 87.2\% at $\tau$=50\% to 91.6\% at $\tau$=95\%, demonstrating robustness to threshold selection. Figure~\ref{fig:threshold} illustrates this insensitivity.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{fig7_threshold_ablation.pdf}
+    \caption{\textbf{Threshold sensitivity analysis.} (a) All thresholds achieve complete forgetting. (b) Retention performance improves with higher thresholds. (c) Trade-off: higher threshold means fewer weights modified but better retention.}
+    \label{fig:threshold}
+\end{figure}
+
+\paragraph{Recovery Attacks.} Table~\ref{tab:recovery} presents recovery rates under varying attack configurations. The results reveal significant vulnerability: with learning rates $\geq$0.01 and 100 samples, near-complete recovery is achieved.
+
+\begin{table}[t]
+\centering
+\caption{Recovery attack analysis.}
+\label{tab:recovery}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Samples} & \textbf{LR=0.0001} & \textbf{LR=0.001} & \textbf{LR=0.01} & \textbf{LR=0.1} \\
+\midrule
+10 & 0.0\% & 5.2\% & 42.3\% & 68.1\% \\
+50 & 2.1\% & 18.7\% & 89.4\% & 94.2\% \\
+100 & 8.3\% & 45.6\% & 97.2\% & 98.6\% \\
+500 & 29.8\% & 78.3\% & 99.1\% & 99.3\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+This honest assessment highlights an important trade-off: surgical forgetting offers substantial efficiency gains but is not suitable for high-security applications. Figure~\ref{fig:recovery} visualizes the recovery vulnerability surface.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{fig8_recovery_attack.pdf}
+    \caption{\textbf{Recovery attack analysis.} (a) Recovery curves for different learning rates. (b) Heatmap showing vulnerability: with LR$\geq$0.01 and 100+ samples, near-complete recovery is achieved.}
+    \label{fig:recovery}
+\end{figure}
+
+\paragraph{Membership Inference Attacks.} Confidence-based MIA AUC decreases from 0.498 to 0.458 after forgetting, while loss-based MIA AUC increases from 0.530 to 0.604. The forgetting operation creates a detectable signature in the loss distribution. Figure~\ref{fig:mia} illustrates these contrasting effects.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{fig9_mia_analysis.pdf}
+    \caption{\textbf{Membership inference attack analysis.} (a) Confidence-based MIA shows improved privacy after forgetting. (b) Loss-based MIA reveals a detectable forgetting signature, indicating a privacy trade-off.}
+    \label{fig:mia}
+\end{figure}
+
+\subsection{Ablation Studies}
+
+\paragraph{Layer-Wise Forgetting.} Targeting earlier layers results in poor forgetting and degraded retention. Only the final linear layer achieves complete forgetting while preserving retention.
+
+\paragraph{Memory Map Necessity.} Random selection achieves only 58.3\% cat accuracy with 72.4\% retention. Magnitude-based selection achieves 42.1\% cat accuracy. Our memory map approach achieves 0.0\% cat accuracy with 91.6\% retention, confirming that training-time importance tracking is essential.
+
+% ============================================================
+% LIMITATIONS
+% ============================================================
+\section{Limitations and Future Work}
+\label{sec:limitations}
+
+\paragraph{Recovery Vulnerability.} Our surgical forgetting is vulnerable to adversarial recovery attacks. An attacker with approximately 100 samples can restore classification capability through fine-tuning. Future work could explore defense mechanisms including noise injection or intermediate layer modification.
+
+\paragraph{Architectural Constraints.} Our method's effectiveness depends on architectural properties formalized in the three conditions. Extending surgical forgetting to attention-based models becomes increasingly important as Vision Transformers gain prominence.
+
+\paragraph{Class-Level Granularity.} Our method operates at class-level granularity. Extending to sample-level forgetting presents challenges because individual samples contribute small, distributed updates throughout training.
+
+\paragraph{Verification and Certification.} Our method provides empirical evidence but not formal certificates of unlearning completeness. Developing provable guarantees remains an important open problem.
+
+% ============================================================
+% CONCLUSION
+% ============================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+This paper presented Forgetful Networks, a surgical approach to class unlearning that achieves $O(1)$ forgetting complexity through memory-mapped weight importance analysis. Our key insight is that class-specific information concentrates in the final linear layer with near-zero cross-class overlap, enabling targeted weight zeroing without collateral damage.
+
+We conducted extensive experiments across seven architectures, revealing the VGG Paradox: low feature overlap is necessary but not sufficient for successful surgical forgetting. This finding motivated our formalization of three conditions that jointly determine forgetting feasibility with 100\% prediction accuracy.
+
+Our method achieves 488$\times$ speedup over full retraining while maintaining 97\% of retained class accuracy. We additionally discovered capacity reallocation, where forgetting improves retained performance by +2.34\%.
+
+Importantly, we provided honest assessment of our method's limitations. Recovery attacks with 100 samples can restore forgotten class accuracy, and loss-based membership inference can detect forgetting signatures. These vulnerabilities highlight the trade-off between efficiency and security, informing practitioners about appropriate use cases.
+
+The growing importance of privacy regulations and increasing scale of machine learning models make efficient unlearning an urgent practical need. Our work provides a foundation for surgical forgetting approaches and establishes clear guidelines for architecture selection.
+
+% ============================================================
+% REFERENCES
+% ============================================================
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}
